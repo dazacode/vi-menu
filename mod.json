@@ -1,0 +1,13 @@
+{
+  "spec": 1,
+  "id": "dazacode.vi-menu",
+  "name": "VI Menu",
+  "version": "0.1.0",
+  "description": "A mod menu: god mode, heal, never wanted, teleport spots, vehicle, time and weather. F4 opens it.",
+  "authors": ["dazacode"],
+  "license": "MIT",
+  "kind": "plugin",
+  "framework": { "id": "scripthook-vi", "version": ">=0.4" },
+  "entry": "vi_menu.asi",
+  "builds": ["xbox-1.0.2.1"]
+}

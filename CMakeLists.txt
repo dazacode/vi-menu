@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.24)
+project(vi_menu LANGUAGES C CXX)
+set(SHVI_SDK "" CACHE PATH "Unpacked shvi-sdk-0.4.0")
+include(${SHVI_SDK}/sdk/cmake/ShviMod.cmake)
+shvi_add_mod(vi_menu SOURCES src/menu.cpp)
