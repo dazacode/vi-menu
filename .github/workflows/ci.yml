@@ -1,0 +1,42 @@
+name: ci
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ScriptHook VI SDK (checked against its SHA256SUMS)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.4.0 -R modpapi/scripthook-vi -p 'shvi-sdk-0.4.0.zip' -p 'SHA256SUMS.txt' -D sdk
+          cd sdk && grep ' shvi-sdk-0.4.0.zip' SHA256SUMS.txt | sha256sum -c - && unzip -q shvi-sdk-0.4.0.zip
+      - name: Build
+        shell: cmd
+        run: |
+          set SHVI_SDK=%CD%\sdk\shvi-sdk-0.4.0
+          call build.cmd
+      - name: Package the Keystone mod folder
+        shell: bash
+        run: |
+          mkdir -p dist/dazacode.vi-menu
+          cp mod.json README.md LICENSE build/shvi/plugins/vi_menu.asi dist/dazacode.vi-menu/
+          cp data/trainer_models_vehicles.txt dist/dazacode.vi-menu/vi-menu_models.txt
+          cd dist && 7z a -tzip dazacode.vi-menu.zip dazacode.vi-menu >/dev/null && sha256sum dazacode.vi-menu.zip > dazacode.vi-menu.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dazacode.vi-menu
+          path: dist/dazacode.vi-menu.zip*
+      - name: Release (tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/dazacode.vi-menu.zip dist/dazacode.vi-menu.zip.sha256 --title "VI Menu $GITHUB_REF_NAME" --notes-file .github/release-notes.md
