@@ -26,6 +26,15 @@ Optional, in ScriptHook VI's `shvi` folder: `vi-menu_models.txt` (spawner list, 
 deleted (feature ids, `call NATIVE args`, `wait ms`), so a person or an AI agent can drive and
 test the menu from outside the game; results go to `shvi.log`.
 
+## On the phone
+
+VI Menu writes the menu as it stands to `shvi\vi-menu_state.json` (pages, sections, rows, values,
+what is usable; rewritten when it changes) and the spawner's models to `vi-menu_models.json`. The
+[phone-kit](https://github.com/dazacode/phone-kit) app `dazacode.phone-vi-menu` reads them and sends
+your picks through `vi-menu_cmd.txt`, so the whole menu works on the in-game phone with the d-pad.
+Besides feature ids, the command file takes `settings.experimental`, `settings.status`,
+`settings.reapply <ms>` and `settings.logavailability`.
+
 ## Build
 
 `set SHVI_SDK=<unpacked shvi-sdk-0.4.0>` then `build.cmd` (MSVC x64, CMake).

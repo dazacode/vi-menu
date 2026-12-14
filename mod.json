@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "dazacode.vi-menu",
   "name": "VI Menu",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A mod menu for GTA VI: player, weapons, vehicles, spawning, teleport, no-clip, time, weather, world. F4 opens it. Built on the ScriptHook VI trainer (GPL-3.0).",
   "authors": ["dazacode"],
   "license": "GPL-3.0-or-later",

@@ -16,11 +16,17 @@
 //                        lets a person or an AI agent drive and test the menu from outside the game
 //   vi-menu_autorun.txt  "<seconds> <feature id> [on|off|number]" steps from the moment the player exists
 //   vi-menu_models.txt   models for the spawner;  vi-menu_names.txt  more model names
+//
+// Files VI Menu writes there for other programs (the VI Menu app for phone-kit reads them):
+//   vi-menu_state.json   the menu as the game shows it: pages, sections, rows, values, what is usable;
+//                        rewritten when it changes
+//   vi-menu_models.json  the spawner's ped and vehicle models by group, written once
 
 #include "trainer/trainer.hpp"
 #include <shvi/platform.h>
 #include <shvi/vi_ui.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -104,6 +110,12 @@ void RunStep(trainer::Trainer& t, const std::string& id, const std::string& arg,
         return;
     }
     if (id == "settings.pintask") { t.settings.pinTask = arg != "off"; return; }
+    if (id == "settings.status") { t.settings.showStatus = arg != "off"; return; }
+    if (id == "settings.reapply" && !arg.empty()) {
+        t.settings.reapplyMs = std::clamp(std::atoi(arg.c_str()), 100, 5000);
+        return;
+    }
+    if (id == "settings.logavailability") { t.LogAvailability(); return; }
     if (id == "settings.runblocked") {
         t.settings.runBlocked = arg != "off";
         t.Refresh();
@@ -194,6 +206,122 @@ void CallNative(trainer::Trainer& t, const std::string& line) {
     a->log(b);
 }
 
+// ---- State for other programs ------------------------------------------------------------------------
+void JsonString(std::string& o, std::string_view s) {
+    o += '"';
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') { o += '\\'; o += static_cast<char>(c); }
+        else if (c == '\n') o += "\\n";
+        else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof(b), "\\u%04x", c); o += b; }
+        else o += static_cast<char>(c);
+    }
+    o += '"';
+}
+void JsonNumber(std::string& o, double v) {
+    char b[32];
+    std::snprintf(b, sizeof(b), "%.6g", v);
+    o += b;
+}
+
+// Writes the file only when its text changed, through a temporary file so a reader never sees half of it.
+bool WriteIfChanged(const std::string& path, const std::string& text, std::string& last) {
+    if (text == last) return false;
+    std::string tmp = path + ".tmp";
+    std::FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    ok = std::fclose(f) == 0 && ok;
+    if (!ok) { std::remove(tmp.c_str()); return false; }
+    std::remove(path.c_str());
+    if (std::rename(tmp.c_str(), path.c_str()) != 0) return false;
+    last = text;
+    return true;
+}
+
+// The menu as BuildMenu lays it out: one page per category (sections and rows in menu order), then settings.
+std::string StateJson(trainer::Trainer& t) {
+    static const char* const kIds[] = {"player", "weapons", "vehicle", "spawn", "teleport", "time", "weather", "world", "misc"};
+    static const char* const kTitles[] = {"Player", "Weapons", "Vehicle", "Spawn", "Teleport", "Time", "Weather", "World", "Misc"};
+    static const char* const kKinds[] = {"action", "toggle", "int", "float", "choice"};
+    std::string o = "{\"version\":1,\"pages\":[";
+    for (int c = 0; c < static_cast<int>(trainer::Category::Count); ++c) {
+        const auto cat = static_cast<trainer::Category>(c);
+        int total = 0, usable = 0;
+        for (auto& f : t.Features())
+            if (f.cat == cat) { ++total; usable += t.Usable(f) ? 1 : 0; }
+        if (c) o += ',';
+        o += "{\"id\":"; JsonString(o, kIds[c]);
+        o += ",\"title\":"; JsonString(o, kTitles[c]);
+        o += ",\"usable\":" + std::to_string(usable) + ",\"total\":" + std::to_string(total) + ",\"rows\":[";
+        bool first = true;
+        for (const auto& entry : t.Ordered(cat)) {
+            if (!first) o += ',';
+            first = false;
+            if (entry.first) { o += "{\"section\":"; JsonString(o, entry.first); o += "},"; }
+            const trainer::Feature& f = *entry.second;
+            o += "{\"id\":"; JsonString(o, f.id);
+            o += ",\"label\":"; JsonString(o, f.label);
+            o += ",\"kind\":"; JsonString(o, kKinds[static_cast<int>(f.kind)]);
+            o += ",\"usable\":"; o += t.Usable(f) ? "true" : "false";
+            const std::string tag = t.Tag(f), hint = t.Hint(f);
+            if (!tag.empty()) { o += ",\"tag\":"; JsonString(o, tag); }
+            if (!hint.empty()) { o += ",\"hint\":"; JsonString(o, hint); }
+            switch (f.kind) {
+                case trainer::Kind::Toggle: o += ",\"on\":"; o += f.on ? "true" : "false"; break;
+                case trainer::Kind::Int:
+                    o += ",\"value\":" + std::to_string(f.i) + ",\"min\":" + std::to_string(f.imin) +
+                         ",\"max\":" + std::to_string(f.imax) + ",\"step\":" + std::to_string(f.istep);
+                    break;
+                case trainer::Kind::Float:
+                    o += ",\"value\":"; JsonNumber(o, f.f); o += ",\"min\":"; JsonNumber(o, f.fmin);
+                    o += ",\"max\":"; JsonNumber(o, f.fmax); o += ",\"step\":"; JsonNumber(o, f.fstep);
+                    break;
+                case trainer::Kind::Choice:
+                    o += ",\"value\":" + std::to_string(f.i) + ",\"options\":[";
+                    for (std::size_t i = 0; i < f.options.size(); ++i) { if (i) o += ','; JsonString(o, f.options[i]); }
+                    o += ']';
+                    break;
+                default: break;
+            }
+            o += '}';
+        }
+        o += "]}";
+    }
+    o += "],\"settings\":{\"experimental\":";
+    o += t.settings.allowExperimental ? "true" : "false";
+    o += ",\"status\":"; o += t.settings.showStatus ? "true" : "false";
+    o += ",\"reapplyMs\":" + std::to_string(t.settings.reapplyMs);
+    o += "},\"spawn\":{\"ped\":";
+    o += t.Find("spawn.ped") && t.Usable(*t.Find("spawn.ped")) ? "true" : "false";
+    o += ",\"vehicle\":";
+    o += t.Find("spawn.vehicle") && t.Usable(*t.Find("spawn.vehicle")) ? "true" : "false";
+    o += "}}\n";
+    return o;
+}
+
+// The spawner's model tables, grouped as the in-game "by name" pages group them.
+template <std::size_t N>
+void ModelsJson(std::string& o, const trainer::ModelName (&table)[N]) {
+    std::vector<const trainer::ModelName*> rows;
+    for (const auto& m : table) rows.push_back(&m);
+    auto text = [](const trainer::ModelName* m) { return std::string_view(m->label ? m->label : m->name); };
+    auto last = [](const trainer::ModelName* m) { return std::strcmp(m->group, "other") == 0; };
+    std::sort(rows.begin(), rows.end(), [&](const trainer::ModelName* a, const trainer::ModelName* b) {
+        if (last(a) != last(b)) return last(b);
+        int g = std::strcmp(a->group, b->group);
+        return g ? g < 0 : text(a) < text(b);
+    });
+    o += '[';
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (i) o += ',';
+        o += "{\"name\":"; JsonString(o, rows[i]->name);
+        if (rows[i]->label) { o += ",\"label\":"; JsonString(o, rows[i]->label); }
+        o += ",\"group\":"; JsonString(o, rows[i]->group);
+        o += '}';
+    }
+    o += ']';
+}
+
 // Commands for a test run: shvi\vi-menu_cmd.txt, one "<feature id> [on|off|number]" per line, read and deleted
 // when it appears. "wait <ms>" pauses between lines; "call ..." calls a native (CallNative). Nothing happens while
 // the file does not exist.
@@ -202,7 +330,7 @@ struct CommandFile {
     std::vector<std::pair<std::string, std::string>> queue;
     std::uint32_t lastPoll = 0, resumeAt = 0;
     void Step(trainer::Trainer& t, std::uint32_t now) {
-        if (queue.empty() && now - lastPoll > 500) {
+        if (queue.empty() && now - lastPoll > 150) {
             lastPoll = now;
             std::vector<std::string> lines;
             if (!ReadLines(path, lines)) return;
@@ -270,6 +398,17 @@ void ScriptMain(void*) {
     std::vector<AutoStep> autorun = LoadAutorun(shviDir);
     CommandFile commands;
     commands.path = shviDir + "vi-menu_cmd.txt";
+    const std::string statePath = shviDir + "vi-menu_state.json";
+    std::string lastState, lastModels;
+    std::uint32_t lastStateCheck = 0;
+    {
+        std::string models = "{\"version\":1,\"ped\":";
+        ModelsJson(models, trainer::kPedModels);
+        models += ",\"vehicle\":";
+        ModelsJson(models, trainer::kVehicleModels);
+        models += "}\n";
+        WriteIfChanged(shviDir + "vi-menu_models.json", models, lastModels);
+    }
     std::uint32_t worldSince = 0, lastStatusLog = 0;
     if (!autorun.empty()) {
         char b[96];
@@ -329,6 +468,10 @@ void ScriptMain(void*) {
             }
         }
         if (trainer::Valid(t.Context().ped)) commands.Step(t, now);
+        if (built && now - lastStateCheck > 250) {
+            lastStateCheck = now;
+            WriteIfChanged(statePath, StateJson(t), lastState);
+        }
 
         for (ui::Action a; (a = g_input.Pop()) != ui::Action::None;) {
             menu->Handle(a);
